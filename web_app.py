@@ -1,4 +1,10 @@
 import time
+from threading import Lock
+from pydantic import BaseModel, Field
+from service.chat_service import ChatRequest, chat
+from service.chat_memory import conversation, forget
+from service.retrieval_service import KnowledgeAPIError
+from service.llm_service import ModelError
 from typing import Any, Dict
 
 import config
@@ -37,7 +43,7 @@ from utils.json_utils import (
 
 app = FastAPI(
     title="AI辅助汽车系统功能补全Demo",
-    description="基于知识库API+FTS5+Qwen的汽车系统功能点及关联关系补全",
+    description="基于历史架构知识库和Qwen的汽车系统功能点及关联关系补全",
     version="2.0.0"
 )
 
@@ -185,6 +191,75 @@ def get_current_case():
 # 执行AI补全
 # ============================================================
 
+@app.post("/api/chat")
+def chat_endpoint(request: ChatRequest):
+    if normalized_case is None:
+        raise HTTPException(503, "当前案例尚未加载")
+    try:
+        return chat(request, normalized_case, current_case)
+    except HTTPException:
+        raise
+    except KnowledgeAPIError as exc:
+        print(f"[对话失败] {exc}", flush=True)
+        raise HTTPException(502, str(exc), headers={"X-Error-Source": "knowledge"}) from exc
+    except ModelError as exc:
+        print(f"[模型失败] {exc}", flush=True)
+        raise HTTPException(502, str(exc), headers={"X-Error-Source": "model"}) from exc
+    except Exception as exc:
+        print(f"[对话失败] {type(exc).__name__}")
+        raise HTTPException(502, "对话处理失败，请检查模型、知识库连接或稍后重试") from exc
+
+
+class SessionRequest(BaseModel):
+    session_id: str = Field(min_length=1, max_length=64)
+
+
+class MemoryRequest(BaseModel):
+    session_id: str | None = Field(default=None, min_length=1, max_length=64)
+    notes: str = Field(max_length=2000)
+
+
+@app.post("/api/chat/restore")
+def restore_chat(request: SessionRequest):
+    with conversation(request.session_id, normalized_case, write=False) as (_, session):
+        return session.public()
+
+
+@app.post("/api/chat/memory")
+def update_memory(request: MemoryRequest):
+    with conversation(request.session_id, normalized_case) as (key, session):
+        session.notes = request.notes.strip()
+        return {"session_id": key, "notes": session.notes}
+
+
+@app.post("/api/chat/forget")
+def forget_chat(request: SessionRequest):
+    forget(request.session_id, normalized_case)
+    return {"success": True}
+
+
+class SavePreview(SessionRequest):
+    preview_id: str = Field(min_length=1, max_length=64)
+
+
+output_lock = Lock()
+
+
+@app.post("/api/chat/save")
+def save_preview(request: SavePreview):
+    with conversation(request.session_id, normalized_case) as (_, session):
+        if not session.preview or session.preview_id != request.preview_id:
+            raise HTTPException(409, "预览已失效或已保存")
+        with output_lock:
+            data = output_analysis(session.preview, time.perf_counter())
+        session.preview_id = ""
+        if session.preview_turn >= 0:
+            status = data.get("publish_status") or {}
+            message = "已发布" if status.get("success") else "发布失败" if status.get("enabled") else "未启用发布"
+            session.history[session.preview_turn]["reply"] += f"\n后续操作：已保存，{message}。"
+        return data
+
+
 @app.post("/api/completion")
 def run_completion():
 
@@ -237,7 +312,12 @@ def run_completion():
             detail=str(e)
         ) from e
 
-    latest_analysis_result = result
+    with output_lock:
+        return output_analysis(result, start)
+
+
+def output_analysis(result, start):
+    global latest_analysis_result
 
     # ========================================================
     # 2. 保存与输入字段一致的最终result.json
@@ -461,6 +541,7 @@ def run_completion():
 
         "retrieval":
         retrieval,
+        "unmatched_functions": result.get("unmatched_functions", []),
 
         # ----------------------------------------------------
         # 前端展示的AI补全结果

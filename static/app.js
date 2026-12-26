@@ -619,7 +619,8 @@ function renderCurrentCase(data) {
 // 开始AI补全
 // ============================================================
 
-async function runCompletion() {
+async function runCompletion(preview = null) {
+    setChatBusy(true);
 
     const button =
         document.getElementById(
@@ -688,30 +689,20 @@ async function runCompletion() {
         );
 
 
-    const controller =
-        new AbortController();
-
-
-    const timeoutTimer =
-        setTimeout(
-            function() {
-
-                controller.abort();
-
-            },
-            150000
-        );
 
 
     try {
 
         const response =
             await fetch(
-                "/api/completion",
+                preview ? "/api/chat/save" : "/api/completion",
                 {
+                    ...(preview ? {
+                        headers: {"Content-Type": "application/json"},
+                        body: JSON.stringify(preview)
+                    } : {}),
                     method: "POST",
-                    cache: "no-store",
-                    signal: controller.signal
+                    cache: "no-store"
                 }
             );
 
@@ -939,7 +930,7 @@ async function runCompletion() {
         // ----------------------------------------------------
 
         renderRetrieval(
-            data.retrieval || []
+            data.retrieval || [], data.unmatched_functions || []
         );
 
 
@@ -962,6 +953,7 @@ async function runCompletion() {
 
         const publishStatus =
             data.publish_status || {};
+        if (preview) showSavedPreview(publishStatus);
 
 
         if (publishStatus.success) {
@@ -997,10 +989,7 @@ async function runCompletion() {
         );
 
 
-        const errorMessage =
-            error.name === "AbortError"
-                ? "AI分析超过150秒，已停止等待；请检查后端日志中的Qwen调用状态"
-                : error.message;
+        const errorMessage = error.message;
 
 
         alert(
@@ -1018,21 +1007,19 @@ async function runCompletion() {
 
     finally {
 
+        setChatBusy(false);
         clearInterval(
             progressTimer
         );
 
 
-        clearTimeout(
-            timeoutTimer
-        );
 
         if (button) {
 
             button.disabled = false;
 
             button.innerText =
-                "重新进行AI辅助分析";
+                "重新分析并保存（按配置发布）";
 
         }
 
@@ -1163,7 +1150,7 @@ function setSystemStatus(
 // ============================================================
 
 function renderRetrieval(
-    retrieval
+    retrieval, unmatched = []
 ) {
 
     const section =
@@ -1194,6 +1181,12 @@ function renderRetrieval(
 
 
     container.innerHTML = "";
+    for (const item of unmatched) {
+        const line = document.createElement("p");
+        line.textContent = "未匹配 " + item.function_id + " · " + item.reason;
+        container.append(line);
+    }
+    if (unmatched.length && !retrieval.length) return;
 
 
     if (
@@ -1251,7 +1244,7 @@ function renderRetrieval(
                 "retrieval-item";
 
 
-            const rank = Number(item.rank);
+            const rank = Number(item.confidence ?? item.rank);
 
 
             const rankText =
@@ -1284,7 +1277,7 @@ function renderRetrieval(
 
                     <span class="score">
 
-                        FTS5 rank
+                        ${item.confidence == null ? "排序值" : "匹配置信度"}
                         ${escapeHtml(rankText)}
 
                     </span>
@@ -1296,7 +1289,7 @@ function renderRetrieval(
 
                     <div>
                         <strong>
-                            子图ID：
+                            架构 ID：
                         </strong>
 
                         ${escapeHtml(
@@ -1306,23 +1299,23 @@ function renderRetrieval(
 
                     <div>
                         <strong>
-                            案例：
+                            ${item.function_id ? "查询功能：" : "案例："}
                         </strong>
 
                         ${escapeHtml(
-                            item.case_title || ""
+                            item.function_id || item.case_title || ""
                         )}
                     </div>
 
                     <div>
                         <strong>
-                            视图：
+                            ${item.function_id ? "版本：" : "视图："}
                         </strong>
 
                         ${escapeHtml(
                             [
                                 item.view_type || "",
-                                item.view_title || ""
+                                item.version || item.view_title || ""
                             ].filter(Boolean).join(" / ")
                         )}
                     </div>

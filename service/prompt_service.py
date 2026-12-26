@@ -843,6 +843,9 @@ def _compact_retrieved_case(item):
         "labels": item.get("labels", {}),
         "scenarios": item.get("scenarios", []),
         "sourcePath": item.get("source_path", ""),
+        "functionId": item.get("function_id"),
+        "retrievalConfidence": item.get("confidence"),
+        "architecture": item.get("architecture"),
         "rank": item.get("rank", 0.0)
     }
 
@@ -860,7 +863,8 @@ def build_completion_prompt(
         history_functions,
         function_points=None,
         events=None,
-        recovery_mode=False
+        recovery_mode=False,
+        chat_context=""
 ):
     """
     构造低冗余、证据驱动的功能补全Prompt。
@@ -967,7 +971,7 @@ def build_completion_prompt(
         else MAX_HISTORY_PATTERNS
     )
 
-    # API已经按FTS5相关性返回matches。rank不是0到1相似度，
+    # 接口返回候选架构。rank不是0到1相似度，
     # 因此保持服务端顺序，不在本地按数值重新排序。
     selected_history = history_functions[
         :history_limit
@@ -1122,9 +1126,9 @@ def build_completion_prompt(
 4. emptyFieldTargets明确列出currentFunctions的待补字段；先逐项检查并通过functionUpdates补值，不得覆盖非空字段。
 5. functionUpdates只允许补actor、name、action、object、effect、trigger、condition、inputs、outputs、preconditions、postconditions、scenario、constraint。
 6. emptyFieldTargets中包含actor时必须优先补全。actor可根据功能名称、动作、对象、效果和系统职责推断，例如检测/判断电池状态通常由电池管理系统承担；必须给出reason和confidence，不得使用“系统”“模块”等无信息泛称。
-7. knowledgeMatches是FTS5按关键词召回的候选，不是已经通过大模型语义理解、工程适用性审查或方案验证的结论。status为semantic_match只是接口状态名，不得把它解释为语义验证通过。
+7. knowledgeMatches是候选历史架构。functionId对应当前功能，architecture.matched_functions属于历史架构。retrievalConfidence仅表示检索置信度，不能证明工程适用性。
 8. title和description描述候选功能模式，labels.functions描述候选功能，labels.relations描述候选关系，scenarios描述候选适用场景。必须结合当前对象、边界、场景和已有模型重新判断是否适用。
-9. rank是FTS5排序值，不是相似度、概率或confidence。禁止把rank换算成confidence，也禁止使用固定rank阈值决定是否补全；API返回顺序只能决定审查顺序，不能证明工程适用性。
+9. rank是排序值，禁止把rank换算成confidence，也禁止使用固定rank阈值决定是否补全。
 10. 单个候选不能仅因被召回就生成history_only补全。只有其description、功能阶段、对象和场景均能映射到当前设计且不存在冲突时才可生成，confidence不得高于0.72，并须说明尚需后续工程验证。
 11. 多个候选出现一致模式时可以增强参考价值，但仍不代表方案已验证；明显跨对象、跨场景或跨系统边界的模式不得迁移。
 12. 必须逐条检查所有knowledgeMatches；不能仅因requirementFunctions为空就直接返回全部空数组。
@@ -1153,7 +1157,12 @@ D. 将labels.functions或description中的适用功能模式映射成missingFunc
 E. 将labels.relations或description中的链路映射到当前实际功能ID；端点存在但关系缺失时生成missingRelation。
 F. 每个候选都必须提供简洁reason、confidence及对应证据。
 
+对话记忆仅用于理解指代和限定本次补全范围。本轮明确要求优先于旧约束。
+旧建议、助手回复和历史检索不能作为原始需求或已验证事实。请仍按规定的 JSON 格式输出。
 <DATA>
+chatContext:
+{chat_context}
+
 rawText:
 {_normalize_text(raw_text)}
 

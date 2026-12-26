@@ -1,5 +1,5 @@
 {
-  "request_id": "18bb562ba54841b7afe94958a7cd08de",
+  "request_id": "a97872d4edf54509a99fe8ee378e8321",
   "status": "success",
   "result": {
     "function_point_set": {
@@ -138,28 +138,32 @@
         },
         {
           "id": "report-battery-thermal-alarm",
-          "name": "上报电池热异常告警",
+          "name": "上报动力电池温度异常告警",
           "event": {
             "actor": "电池管理系统",
-            "action": "发送告警信息",
-            "object": "整车控制器和驾驶员",
-            "effect": "通知整车控制器和驾驶员电池温度异常或存在热失控风险",
-            "trigger": "检测到电池温度异常或存在热失控风险",
-            "condition": "温度异常标志有效或热失控风险评估为高风险",
+            "action": "上报",
+            "object": "动力电池温度异常及热失控风险告警信息",
+            "effect": "向整车控制器和驾驶员发送温度异常或热失控风险告警，使整车进入相应安全处理并提示驾驶员",
+            "trigger": "电池热状态判定结果为温度异常，或温度异常标志/热失控风险标志有效",
+            "condition": "温度数据有效且已确认存在温度异常或热失控风险",
             "inputs": [
-              "温度异常标志",
               "电池热状态判定结果",
-              "电池最高温度"
+              "温度异常标志",
+              "电池最高温度",
+              "电池温差"
             ],
             "outputs": [
-              "告警信息"
+              "温度异常告警信息",
+              "热失控风险告警信息",
+              "告警等级"
             ],
             "preconditions": [
               "已完成动力电池热状态判断",
-              "通信链路正常"
+              "与整车控制器通信正常"
             ],
             "postconditions": [
-              "告警信息已发送至整车控制器和驾驶员"
+              "整车控制器已接收告警信息",
+              "驾驶员已收到告警提示"
             ]
           }
         }
@@ -188,14 +192,24 @@
         "evidence": "当电池热状态判定为过冷并产生加热需求时，触发动力电池加热控制。"
       },
       {
+        "source": "monitor-battery-temperature",
+        "target": "evaluate-battery-thermal-state",
+        "source_name": "监测动力电池温度",
+        "target_name": "判断动力电池热状态",
+        "relation_type": "data_flow",
+        "direction": "source_to_target",
+        "confidence": 0.93,
+        "evidence": "判断功能的inputs包含电池最高/最低/平均温度与温差，正是监测功能的outputs，且其trigger为获得最新温度信息，当前关系集合中缺少该数据流。"
+      },
+      {
         "source": "evaluate-battery-thermal-state",
         "target": "report-battery-thermal-alarm",
         "source_name": "判断动力电池热状态",
-        "target_name": "上报电池热异常告警",
+        "target_name": "上报动力电池温度异常告警",
         "relation_type": "control_flow",
         "direction": "source_to_target",
-        "confidence": 0.95,
-        "evidence": "当检测到电池温度异常或存在热失控风险时，系统应向整车控制器和驾驶员发送告警信息"
+        "confidence": 0.88,
+        "evidence": "需求规定检测到温度异常或热失控风险时触发告警，判断功能输出温度异常标志作为告警上报的触发条件。"
       }
     ]
   },

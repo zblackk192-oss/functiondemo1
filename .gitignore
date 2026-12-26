@@ -11,3 +11,5 @@ __pycache__/
 # 虚拟环境
 venv/
 .venv/
+# 本地会话记录
+.chat_memory/
