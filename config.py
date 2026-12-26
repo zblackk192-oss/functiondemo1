@@ -106,29 +106,16 @@ RESULT_API_TIMEOUT = float(
 # Qwen配置
 # ==================================================
 
-QWEN_API_KEY = os.getenv(
-    "QWEN_API_KEY"
-)
+def completion_setting(name, default="", legacy=None):
+    return os.getenv("COMPLETION_" + name, os.getenv(legacy or name, default)).strip()
 
-QWEN_BASE_URL = os.getenv(
-    "QWEN_BASE_URL"
-)
 
-QWEN_MODEL = "qwen3.8-max"
-
-QWEN_API_TIMEOUT = float(
-    os.getenv(
-        "QWEN_API_TIMEOUT",
-        "120"
-    )
-)
-
-QWEN_MAX_RETRIES = int(
-    os.getenv(
-        "QWEN_MAX_RETRIES",
-        "0"
-    )
-)
+QWEN_API_KEY = completion_setting("QWEN_API_KEY")
+QWEN_BASE_URL = completion_setting("QWEN_BASE_URL")
+QWEN_MODEL = completion_setting("QWEN_MODEL", "qwen3.8-max-0902")
+QWEN_API_TIMEOUT = float(completion_setting("QWEN_TIMEOUT_SECONDS", "480", "QWEN_API_TIMEOUT"))
+QWEN_MAX_RETRIES = int(completion_setting("QWEN_MAX_RETRIES", "3"))
+QWEN_MAX_TOKENS = int(completion_setting("QWEN_MAX_TOKENS", "16384"))
 
 QWEN_EMPTY_RESULT_RECHECK_ENABLED = env_to_bool(
     "QWEN_EMPTY_RESULT_RECHECK_ENABLED",
@@ -140,29 +127,13 @@ QWEN_EMPTY_RESULT_RECHECK_ENABLED = env_to_bool(
 # 知识库查询API
 # ==================================================
 
-KNOWLEDGE_API_URL = os.getenv(
-    "KNOWLEDGE_API_URL",
-    ""
-).strip()
-
-KNOWLEDGE_API_TOKEN = os.getenv(
-    "KNOWLEDGE_API_TOKEN",
-    ""
-)
-
-KNOWLEDGE_API_TIMEOUT = float(
-    os.getenv(
-        "KNOWLEDGE_API_TIMEOUT",
-        "30"
-    )
-)
-
-KNOWLEDGE_API_TOP_K = int(
-    os.getenv(
-        "KNOWLEDGE_API_TOP_K",
-        "10"
-    )
-)
+KNOWLEDGE_API_URL = completion_setting("KNOWLEDGE_API_URL")
+KNOWLEDGE_API_TOKEN = completion_setting("KNOWLEDGE_API_TOKEN")
+KNOWLEDGE_API_TIMEOUT = float(completion_setting("KNOWLEDGE_API_TIMEOUT_SECONDS", "30", "KNOWLEDGE_API_TIMEOUT"))
+KNOWLEDGE_API_TOP_K = int(completion_setting("KNOWLEDGE_TOP_K", "10", "KNOWLEDGE_API_TOP_K"))
+KNOWLEDGE_CONFIDENCE_THRESHOLD = float(completion_setting("KNOWLEDGE_CONFIDENCE_THRESHOLD", "0.55"))
+KNOWLEDGE_SIGNATURE_MAX_QUERIES = int(completion_setting("KNOWLEDGE_SIGNATURE_MAX_QUERIES", "12"))
+KNOWLEDGE_MATCHES_PER_SIGNATURE = int(completion_setting("KNOWLEDGE_MATCHES_PER_SIGNATURE", "1"))
 
 KNOWLEDGE_API_ARCHITECTURE_ID = os.getenv(
     "KNOWLEDGE_API_ARCHITECTURE_ID",

@@ -1,4 +1,10 @@
 import time
+from threading import Lock
+from pydantic import BaseModel, Field
+from service.chat_service import ChatRequest, chat
+from service.chat_memory import conversation, forget
+from service.retrieval_service import KnowledgeAPIError
+from service.llm_service import ModelError
 from typing import Any, Dict
 
 import config
@@ -22,6 +28,7 @@ from service.graph_service import (
 )
 
 from service.result_publish_service import (
+    build_published_payload,
     publish_result
 )
 
@@ -36,7 +43,7 @@ from utils.json_utils import (
 
 app = FastAPI(
     title="AI辅助汽车系统功能补全Demo",
-    description="基于知识库API+FTS5+Qwen的汽车系统功能点及关联关系补全",
+    description="基于历史架构知识库和Qwen的汽车系统功能点及关联关系补全",
     version="2.0.0"
 )
 
@@ -63,7 +70,7 @@ current_case = None
 
 normalized_case = None
 
-# 最近一次尚待人工确认的完整分析结果。
+# 最近一次完整分析结果。
 latest_analysis_result = None
 
 
@@ -184,6 +191,75 @@ def get_current_case():
 # 执行AI补全
 # ============================================================
 
+@app.post("/api/chat")
+def chat_endpoint(request: ChatRequest):
+    if normalized_case is None:
+        raise HTTPException(503, "当前案例尚未加载")
+    try:
+        return chat(request, normalized_case, current_case)
+    except HTTPException:
+        raise
+    except KnowledgeAPIError as exc:
+        print(f"[对话失败] {exc}", flush=True)
+        raise HTTPException(502, str(exc), headers={"X-Error-Source": "knowledge"}) from exc
+    except ModelError as exc:
+        print(f"[模型失败] {exc}", flush=True)
+        raise HTTPException(502, str(exc), headers={"X-Error-Source": "model"}) from exc
+    except Exception as exc:
+        print(f"[对话失败] {type(exc).__name__}")
+        raise HTTPException(502, "对话处理失败，请检查模型、知识库连接或稍后重试") from exc
+
+
+class SessionRequest(BaseModel):
+    session_id: str = Field(min_length=1, max_length=64)
+
+
+class MemoryRequest(BaseModel):
+    session_id: str | None = Field(default=None, min_length=1, max_length=64)
+    notes: str = Field(max_length=2000)
+
+
+@app.post("/api/chat/restore")
+def restore_chat(request: SessionRequest):
+    with conversation(request.session_id, normalized_case, write=False) as (_, session):
+        return session.public()
+
+
+@app.post("/api/chat/memory")
+def update_memory(request: MemoryRequest):
+    with conversation(request.session_id, normalized_case) as (key, session):
+        session.notes = request.notes.strip()
+        return {"session_id": key, "notes": session.notes}
+
+
+@app.post("/api/chat/forget")
+def forget_chat(request: SessionRequest):
+    forget(request.session_id, normalized_case)
+    return {"success": True}
+
+
+class SavePreview(SessionRequest):
+    preview_id: str = Field(min_length=1, max_length=64)
+
+
+output_lock = Lock()
+
+
+@app.post("/api/chat/save")
+def save_preview(request: SavePreview):
+    with conversation(request.session_id, normalized_case) as (_, session):
+        if not session.preview or session.preview_id != request.preview_id:
+            raise HTTPException(409, "预览已失效或已保存")
+        with output_lock:
+            data = output_analysis(session.preview, time.perf_counter())
+        session.preview_id = ""
+        if session.preview_turn >= 0:
+            status = data.get("publish_status") or {}
+            message = "已发布" if status.get("success") else "发布失败" if status.get("enabled") else "未启用发布"
+            session.history[session.preview_turn]["reply"] += f"\n后续操作：已保存，{message}。"
+        return data
+
+
 @app.post("/api/completion")
 def run_completion():
 
@@ -236,14 +312,24 @@ def run_completion():
             detail=str(e)
         ) from e
 
-    latest_analysis_result = result
+    with output_lock:
+        return output_analysis(result, start)
+
+
+def output_analysis(result, start):
+    global latest_analysis_result
 
     # ========================================================
-    # 2. 保存本地result.json
+    # 2. 保存与输入字段一致的最终result.json
     # ========================================================
+
+    output_result = build_published_payload(
+        result,
+        normalized_case
+    )
 
     save_json(
-        result,
+        output_result,
         config.OUTPUT_PATH
     )
 
@@ -253,22 +339,29 @@ def run_completion():
     )
 
     # ========================================================
-    # 3. 等待人工确认
-    #
-    # 此处绝不能发布。当前completion_result包含全部AI建议，
-    # 用户尚未决定接受、修改或拒绝哪些候选。
+    # 3. 自动接收并发布全部建议
     # ========================================================
 
-    publish_status = {
-        "enabled": config.RESULT_API_ENABLED,
-        "success": False,
-        "pending_confirmation": True,
-        "message": "等待人工确认后发布"
-    }
+    try:
+
+        publish_status = publish_result(
+            result,
+            normalized_case
+        )
+
+    except Exception as e:
+
+        publish_status = {
+            "enabled": config.RESULT_API_ENABLED,
+            "success": False,
+            "message": str(e)
+        }
 
     print(
-        "[结果发布] 已暂缓，等待人工确认"
+        "[结果发布] 已自动接收全部建议并完成发布处理"
     )
+
+    latest_analysis_result = result
 
     total_time = (
         time.perf_counter()
@@ -448,6 +541,7 @@ def run_completion():
 
         "retrieval":
         retrieval,
+        "unmatched_functions": result.get("unmatched_functions", []),
 
         # ----------------------------------------------------
         # 前端展示的AI补全结果
@@ -586,7 +680,7 @@ def run_completion():
 
 
 # ============================================================
-# 人工确认后发布最终模型
+# 兼容旧客户端的发布接口
 # ============================================================
 
 @app.post("/api/completion/confirm")
@@ -617,12 +711,18 @@ def confirm_and_publish(
             detail="确认结果必须是JSON对象"
         )
 
-    accepted_functions = payload.get(
+    # 自动接收模式下忽略客户端的筛选结果，始终使用全部建议。
+    proposed_result = latest_analysis_result.get(
+        "completion_result",
+        {}
+    )
+
+    accepted_functions = proposed_result.get(
         "functions",
         []
     )
 
-    accepted_relations = payload.get(
+    accepted_relations = proposed_result.get(
         "relations",
         []
     )
@@ -653,7 +753,7 @@ def confirm_and_publish(
         )
     )
 
-    # result.json继续保留完整解释数据，同时把人工确认前的模型单独保留。
+    # 完整分析数据仅保留在内存中，result.json只保存业务结果字段。
     confirmed_analysis_result = dict(
         latest_analysis_result
     )
@@ -676,12 +776,20 @@ def confirm_and_publish(
     confirmed_analysis_result[
         "confirmation"
     ] = {
-        "status": "confirmed",
+        "status": "auto_accepted",
         "published": False
     }
 
+    output_result = build_published_payload(
+        {
+            "completion_result":
+            confirmed_result
+        },
+        normalized_case
+    )
+
     save_json(
-        confirmed_analysis_result,
+        output_result,
         config.OUTPUT_PATH
     )
 
@@ -711,7 +819,7 @@ def confirm_and_publish(
     confirmed_analysis_result[
         "confirmation"
     ] = {
-        "status": "confirmed",
+        "status": "auto_accepted",
         "published": published,
         "publish_status": publish_status
     }
@@ -720,17 +828,12 @@ def confirm_and_publish(
         confirmed_analysis_result
     )
 
-    save_json(
-        latest_analysis_result,
-        config.OUTPUT_PATH
-    )
-
     if not published:
 
         return {
             "success": False,
             "message": (
-                "人工确认结果已保存，"
+                "自动接收结果已保存，"
                 "但向下游发布失败："
                 f"{publish_status.get('message', '')}"
             ),
@@ -739,12 +842,12 @@ def confirm_and_publish(
         }
 
     print(
-        "[结果发布] 人工确认完成，最终模型已推送"
+        "[结果发布] 全部建议已自动接收，最终模型已推送"
     )
 
     return {
         "success": True,
-        "message": "人工确认结果已成功发布",
+        "message": "自动接收结果已成功发布",
         "completion_result": confirmed_result,
         "publish_status": publish_status
     }

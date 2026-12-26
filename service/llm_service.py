@@ -48,7 +48,7 @@ def call_qwen(prompt):
                 }
             ],
             temperature=0.1,
-            max_tokens=4000,
+            max_tokens=config.QWEN_MAX_TOKENS,
             extra_body={
                 "enable_thinking": False
             }
@@ -88,41 +88,19 @@ def call_qwen(prompt):
         print("=" * 60, flush=True)
         return str(content)
 
-    except APITimeoutError as e:
-        elapsed = time.perf_counter() - start_time
-        raise RuntimeError(
-            "Qwen API调用超时："
-            f"超过{config.QWEN_API_TIMEOUT}秒；"
-            f"实际等待{elapsed:.3f}秒"
-        ) from e
+    except (APIConnectionError, APIStatusError) as exc:
+        raise model_error(exc) from exc
 
-    except APIConnectionError as e:
-        elapsed = time.perf_counter() - start_time
-        raise RuntimeError(
-            "无法连接Qwen API："
-            f"{config.QWEN_BASE_URL}；"
-            f"等待{elapsed:.3f}秒"
-        ) from e
 
-    except APIStatusError as e:
-        elapsed = time.perf_counter() - start_time
-        response_text = ""
-        if e.response is not None:
-            response_text = e.response.text[:1000]
-        raise RuntimeError(
-            "Qwen API返回错误："
-            f"HTTP {e.status_code}；"
-            f"等待{elapsed:.3f}秒；"
-            f"响应内容：{response_text}"
-        ) from e
+class ModelError(RuntimeError):
+    """可安全返回给客户端的模型错误。"""
 
-    except RuntimeError:
-        raise
 
-    except Exception as e:
-        elapsed = time.perf_counter() - start_time
-        raise RuntimeError(
-            "Qwen调用失败："
-            f"{type(e).__name__}: {e}；"
-            f"等待{elapsed:.3f}秒"
-        ) from e
+def model_error(exc):
+    if getattr(exc, "code", None) == "insufficient_quota":
+        return ModelError("Qwen 可用额度不足（insufficient_quota），请检查工作空间额度和计费状态")
+    if isinstance(exc, APITimeoutError):
+        return ModelError("Qwen 请求超时，请稍后重试")
+    if isinstance(exc, APIStatusError):
+        return ModelError(f"Qwen 返回 HTTP {exc.status_code}，请检查模型配置和访问权限")
+    return ModelError("无法连接 Qwen，请检查网络和模型服务地址")

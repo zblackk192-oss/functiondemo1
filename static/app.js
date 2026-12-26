@@ -619,7 +619,8 @@ function renderCurrentCase(data) {
 // 开始AI补全
 // ============================================================
 
-async function runCompletion() {
+async function runCompletion(preview = null) {
+    setChatBusy(true);
 
     const button =
         document.getElementById(
@@ -657,7 +658,7 @@ async function runCompletion() {
     );
 
 
-    // 每次重新分析都清空上一轮确认状态，避免旧结果被误认为本轮结果。
+    // 每次重新分析都清空上一轮结果。
     appState.completionReady = false;
 
     appState.completionResult = {
@@ -668,21 +669,6 @@ async function runCompletion() {
     appState.functionDecisions = [];
 
     appState.relationDecisions = [];
-
-    const finalConfirmButton =
-        document.getElementById(
-            "finalConfirmButton"
-        );
-
-    if (finalConfirmButton) {
-
-        finalConfirmButton.disabled = false;
-
-        finalConfirmButton.innerText =
-            "✓ 确认并发布最终模型";
-
-    }
-
 
     let elapsedSeconds = 0;
 
@@ -703,30 +689,20 @@ async function runCompletion() {
         );
 
 
-    const controller =
-        new AbortController();
-
-
-    const timeoutTimer =
-        setTimeout(
-            function() {
-
-                controller.abort();
-
-            },
-            150000
-        );
 
 
     try {
 
         const response =
             await fetch(
-                "/api/completion",
+                preview ? "/api/chat/save" : "/api/completion",
                 {
+                    ...(preview ? {
+                        headers: {"Content-Type": "application/json"},
+                        body: JSON.stringify(preview)
+                    } : {}),
                     method: "POST",
-                    cache: "no-store",
-                    signal: controller.signal
+                    cache: "no-store"
                 }
             );
 
@@ -815,7 +791,7 @@ async function runCompletion() {
 
 
         // ----------------------------------------------------
-        // 初始化人工决策状态
+        // 所有AI建议自动接受，仅保留状态用于建议展示。
         // ----------------------------------------------------
 
         const functionUpdateDecisions =
@@ -850,7 +826,7 @@ async function runCompletion() {
 
                     return {
 
-                        status: "pending",
+                        status: "accepted",
 
                         modified: false,
 
@@ -872,7 +848,7 @@ async function runCompletion() {
 
                     return {
 
-                        status: "pending",
+                        status: "accepted",
 
                         modified: false,
 
@@ -890,8 +866,7 @@ async function runCompletion() {
             );
 
 
-        // 字段补全建议和缺失功能建议必须在本作用域内立即写入全局状态。
-        // 之后的渲染与人工确认都只读取appState.functionDecisions。
+        // 字段补全建议和缺失功能建议立即写入全局状态。
         appState.functionDecisions = [
             ...functionUpdateDecisions,
             ...missingFunctionDecisions
@@ -904,7 +879,7 @@ async function runCompletion() {
 
                     return {
 
-                        status: "pending",
+                        status: "accepted",
 
                         modified: false,
 
@@ -919,8 +894,10 @@ async function runCompletion() {
             );
 
 
-        // 只有完整响应已经保存后，才允许进入最终确认。
-        appState.completionReady = true;
+        appState.completionReady = false;
+
+        appState.finalResult =
+            appState.completionResult;
 
 
         // ----------------------------------------------------
@@ -943,8 +920,8 @@ async function runCompletion() {
         );
 
         setStep(
-            "step-confirm",
-            "active"
+            "step-result",
+            "completed"
         );
 
 
@@ -953,7 +930,7 @@ async function runCompletion() {
         // ----------------------------------------------------
 
         renderRetrieval(
-            data.retrieval || []
+            data.retrieval || [], data.unmatched_functions || []
         );
 
 
@@ -969,10 +946,38 @@ async function runCompletion() {
         );
 
 
-        setSystemStatus(
-            "AI建议已生成，等待人工确认",
-            "waiting"
+        renderFinalModel(
+            appState.finalResult
         );
+
+
+        const publishStatus =
+            data.publish_status || {};
+        if (preview) showSavedPreview(publishStatus);
+
+
+        if (publishStatus.success) {
+
+            setSystemStatus(
+                "全部AI建议已自动接收，最终模型已发布",
+                "confirmed"
+            );
+
+        } else if (publishStatus.enabled) {
+
+            setSystemStatus(
+                "全部AI建议已自动接收并输出，但下游发布失败",
+                "error"
+            );
+
+        } else {
+
+            setSystemStatus(
+                "全部AI建议已自动接收，最终模型已输出",
+                "confirmed"
+            );
+
+        }
 
     }
 
@@ -984,10 +989,7 @@ async function runCompletion() {
         );
 
 
-        const errorMessage =
-            error.name === "AbortError"
-                ? "AI分析超过150秒，已停止等待；请检查后端日志中的Qwen调用状态"
-                : error.message;
+        const errorMessage = error.message;
 
 
         alert(
@@ -1005,21 +1007,19 @@ async function runCompletion() {
 
     finally {
 
+        setChatBusy(false);
         clearInterval(
             progressTimer
         );
 
 
-        clearTimeout(
-            timeoutTimer
-        );
 
         if (button) {
 
             button.disabled = false;
 
             button.innerText =
-                "重新进行AI辅助分析";
+                "重新分析并保存（按配置发布）";
 
         }
 
@@ -1039,7 +1039,6 @@ function resetSteps() {
         "step-rag",
         "step-prompt",
         "step-qwen",
-        "step-confirm",
         "step-result"
 
     ].forEach(
@@ -1151,7 +1150,7 @@ function setSystemStatus(
 // ============================================================
 
 function renderRetrieval(
-    retrieval
+    retrieval, unmatched = []
 ) {
 
     const section =
@@ -1182,6 +1181,12 @@ function renderRetrieval(
 
 
     container.innerHTML = "";
+    for (const item of unmatched) {
+        const line = document.createElement("p");
+        line.textContent = "未匹配 " + item.function_id + " · " + item.reason;
+        container.append(line);
+    }
+    if (unmatched.length && !retrieval.length) return;
 
 
     if (
@@ -1239,7 +1244,7 @@ function renderRetrieval(
                 "retrieval-item";
 
 
-            const rank = Number(item.rank);
+            const rank = Number(item.confidence ?? item.rank);
 
 
             const rankText =
@@ -1272,7 +1277,7 @@ function renderRetrieval(
 
                     <span class="score">
 
-                        FTS5 rank
+                        ${item.confidence == null ? "排序值" : "匹配置信度"}
                         ${escapeHtml(rankText)}
 
                     </span>
@@ -1284,7 +1289,7 @@ function renderRetrieval(
 
                     <div>
                         <strong>
-                            子图ID：
+                            架构 ID：
                         </strong>
 
                         ${escapeHtml(
@@ -1294,23 +1299,23 @@ function renderRetrieval(
 
                     <div>
                         <strong>
-                            案例：
+                            ${item.function_id ? "查询功能：" : "案例："}
                         </strong>
 
                         ${escapeHtml(
-                            item.case_title || ""
+                            item.function_id || item.case_title || ""
                         )}
                     </div>
 
                     <div>
                         <strong>
-                            视图：
+                            ${item.function_id ? "版本：" : "视图："}
                         </strong>
 
                         ${escapeHtml(
                             [
                                 item.view_type || "",
-                                item.view_title || ""
+                                item.version || item.view_title || ""
                             ].filter(Boolean).join(" / ")
                         )}
                     </div>
@@ -1618,33 +1623,6 @@ function createFunctionSuggestion(
 
         </div>
 
-
-        <div class="decision-actions">
-
-            <button
-                class="decision-button accept"
-                onclick="acceptFunction(${index})"
-            >
-                ✓ 接受
-            </button>
-
-
-            <button
-                class="decision-button edit"
-                onclick="editFunction(${index})"
-            >
-                ✎ 修改
-            </button>
-
-
-            <button
-                class="decision-button reject"
-                onclick="rejectFunction(${index})"
-            >
-                ✕ 拒绝
-            </button>
-
-        </div>
 
     `;
 
@@ -2203,33 +2181,6 @@ function renderRelationSuggestions() {
                 </div>
 
 
-                <div class="decision-actions">
-
-                    <button
-                        class="decision-button accept"
-                        onclick="acceptRelation(${index})"
-                    >
-                        ✓ 接受
-                    </button>
-
-
-                    <button
-                        class="decision-button edit"
-                        onclick="editRelation(${index})"
-                    >
-                        ✎ 修改
-                    </button>
-
-
-                    <button
-                        class="decision-button reject"
-                        onclick="rejectRelation(${index})"
-                    >
-                        ✕ 拒绝
-                    </button>
-
-                </div>
-
             `;
 
 
@@ -2582,7 +2533,7 @@ function rejectAllRelations() {
 
 
 // ============================================================
-// 确认进度
+// 自动接收进度
 // ============================================================
 
 function updateConfirmationProgress() {
@@ -2668,7 +2619,7 @@ function updateConfirmationProgress() {
         );
 
         status.innerText =
-            `待确认 ${total - decided} 项`;
+            `待接收 ${total - decided} 项`;
 
     }
 
@@ -2679,7 +2630,7 @@ function updateConfirmationProgress() {
         );
 
         status.innerText =
-            `已完成 ${accepted} 项接受`;
+            `已自动接收 ${accepted} 项`;
 
     }
 
@@ -3189,7 +3140,7 @@ function standardizeFinalResult(
 
 
     // --------------------------------------------------------
-    // 人工确认后的AI功能
+    // 自动接收后的AI功能
     // --------------------------------------------------------
 
     acceptedFunctions.forEach(
@@ -3434,7 +3385,7 @@ function renderFinalModel(
         </div>
 
         <div>
-            人工确认后标准化
+            自动接收后标准化
         </div>
 
     `;

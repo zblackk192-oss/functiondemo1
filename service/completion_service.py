@@ -2,9 +2,9 @@ import time
 
 import config
 
-from service.retrieval_service import retrieve_top_k_cases
+from service.retrieval_service import build_knowledge_query_text, retrieve_top_k_cases
 from service.prompt_service import build_completion_prompt
-from service.llm_service import call_qwen
+from service.llm_service import ModelError, call_qwen
 from service.json_parser_service import parse_llm_json
 
 
@@ -1810,7 +1810,10 @@ def print_rag_structure_statistics(
 def completion(
     current_case,
     db=None,
-    k=None
+    k=None,
+    *,
+    focus="",
+    chat_context=""
 ):
     """
     知识库API + Qwen功能点及关联关系补全。
@@ -1891,6 +1894,12 @@ def completion(
 
     start = time.perf_counter()
 
+    if focus:
+        normalized_case["raw_text"] = (
+            f"本轮分析重点（仅用于限定补全范围）：{focus}\n"
+            f"当前设计：{normalized_case.get('raw_text') or build_knowledge_query_text(normalized_case)}"
+        )
+
     retrieved = retrieve_top_k_cases(
         normalized_case,
         db,
@@ -1949,6 +1958,7 @@ def completion(
         ),
 
         history_functions=retrieved,
+        chat_context=chat_context,
 
         function_points=normalized_case.get(
             "function_points",
@@ -1989,11 +1999,10 @@ def completion(
             )
         )
 
-        if not isinstance(
-            raw_llm_result,
-            dict
+        if not isinstance(raw_llm_result, dict) or "error" in raw_llm_result or not any(
+            key in raw_llm_result for key in ("functionUpdates", "missingFunctions", "missingRelations")
         ):
-            raw_llm_result = {}
+            raise ModelError("Qwen 未返回有效的补全结果，请重试")
 
         raw_llm_result.setdefault(
             "functionUpdates",
@@ -2049,6 +2058,7 @@ def completion(
                     []
                 ),
                 history_functions=retrieved,
+                chat_context=chat_context,
                 function_points=normalized_case.get(
                     "function_points",
                     []
@@ -2133,21 +2143,10 @@ def completion(
             if normalized
         ]
 
-    except Exception as e:
-
-        print(
-            "[错误] Qwen调用失败"
-        )
-
-        print(
-            f"[错误信息] {e}"
-        )
-
-        raw_llm_result = {
-            "functionUpdates": [],
-            "missingFunctions": [],
-            "missingRelations": []
-        }
+    except ModelError:
+        raise
+    except Exception as exc:
+        raise ModelError("Qwen 补全失败，未保存或发布结果") from exc
 
     print(
         f"[耗时] Qwen阶段："
@@ -2253,6 +2252,7 @@ def completion(
     return {
         # RAG历史证据
         "retrieval": retrieved,
+        "unmatched_functions": getattr(retrieved, "unmatched", []),
 
         # 过滤后的真正缺失
         "llm_result": llm_result,
